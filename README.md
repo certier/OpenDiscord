@@ -1,29 +1,32 @@
 # OpenDiscord
 
-OpenDiscord is an Android-first Discord server administration app with an OpenCode-powered agent backend. The goal is to bring an AndCode-style agent experience to Discord server setup, inspection, repair, and maintenance.
+OpenDiscord is an Android-first Discord server administration app built around a native agent workflow. The project is importing the complete MIT-licensed AndCode source tree as its coding-agent foundation and adapting it for Discord administration.
 
-## Current implementation
+## Implemented
 
-- Native Kotlin + Jetpack Compose Android app.
-- Backend Discord bot worker using discord.js.
-- Authenticated API to list bot-connected guilds and inspect channel/role structure.
-- Guarded API operations to create channels and roles, and explicitly confirmed deletion of channels and unmanaged roles.
-- In-memory audit events for actions made through this process.
-- Optional backend proxy to an existing OpenCode server for listing/creating sessions and sending prompts.
-- GitHub Actions Android debug build and backend type-check/build.
+- Native Kotlin + Jetpack Compose Android client.
+- Live Discord bot backend with guild discovery and channel/role structure inspection.
+- Guarded create-channel and create-role operations; explicit confirmation required for channel and role deletion.
+- In-memory audit events for bot actions.
+- Server-side OpenCode session proxy (list/create sessions and send prompts).
+- Real Discord OAuth2 Authorization Code login using the official `identify guilds` scopes, server-side code exchange, an app deep link, and short-lived app sessions.
+- AndCode upstream source imported at `third_party/and-code/`, including its OpenCode API, session, ACP, workspace, runtime, and UI implementation, with the upstream MIT license retained.
+- GitHub Actions for Android build and backend type-check/build.
 
-This is an actively developed project, not yet a complete AndCode-derived app. Discord OAuth sign-in, native OpenCode chat/session UI, permission-overwrite editor, persistent audit storage, approval-plan workflow, and the full AndCode source integration are still outstanding. Builds must pass CI before an APK is considered verified.
+## Setup
 
-## Getting started
+See [backend/README.md](backend/README.md). Configure the Discord bot token, API key, OAuth application credentials, and optional OpenCode server password as backend environment secrets. Never put these credentials in the APK or commit them.
 
-See [backend/README.md](backend/README.md) for Discord bot setup, environment variables, API endpoints, and OpenCode configuration. The bot token, API key, and OpenCode password belong only in backend deployment secrets. Never put them in the APK or commit them.
+The Android Servers screen can open Discord OAuth sign-in and connect to the bot API. For Android Emulator, a backend on the host is normally reachable at `http://10.0.2.2:8787`; on a physical phone, use the backend machine's LAN address or HTTPS host.
 
-The Android Servers screen currently connects to the backend using its URL and API key. For an Android emulator, a backend running on the host machine is typically reachable at `http://10.0.2.2:8787`; for a physical phone, use the backend machine's LAN address or a public HTTPS endpoint.
+## Important Discord boundaries
 
-## Discord limitations
+OAuth sign-in identifies the real Discord user and lists guilds visible under the granted scopes. It does not automate the personal account. Actual server modifications run through the installed bot and are limited by its permissions and role hierarchy. Users create guilds in the official Discord client and then install the bot. Personal DMs cannot be managed through the bot API.
 
-OpenDiscord uses official Discord bot APIs. It does not use self-bots or personal account tokens. The bot can only manage servers where it is installed and has the required permissions and role hierarchy. Users create guilds in the official Discord client and then install the bot. Personal DMs cannot be managed through this bot API.
+## Current gaps
+
+This is not yet a finished release. The AndCode upstream is imported but not yet merged into the active app module; the current Android UI is still a smaller OpenDiscord client. Native OpenCode chat/event streaming, permission approvals, the complete server layout editor, persistent audit storage, and signed release builds remain to be integrated and verified.
 
 ## License
 
-Original OpenDiscord code is being developed in this repository. Any AndCode-derived code will retain the upstream MIT license and copyright notices when it is imported.
+OpenDiscord original code is under development. AndCode-derived source and its copyright/license notice are retained in `third_party/and-code/LICENSE`.
