@@ -40,9 +40,6 @@ jobs:
   backend:
     name: Backend type-check
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: source/backend
     steps:
       - name: Download source archive
         env:
@@ -53,14 +50,17 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \
             -o /tmp/source.tar.gz
-          mkdir -p source
+          mkdir source
           tar -xzf /tmp/source.tar.gz --strip-components=1 -C source
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Install dependencies
+        working-directory: source/backend
         run: npm install
       - name: Type-check
+        working-directory: source/backend
         run: npm run typecheck
       - name: Build
+        working-directory: source/backend
         run: npm run build
