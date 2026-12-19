@@ -1,127 +1,154 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { Client, GatewayIntentBits, PermissionFlagsBits } from "discord.js";
+import { timingSafeEqual } from "node:crypto";
+import {
+  ChannelType,
+  Client,
+  GatewayIntentBits,
+  PermissionFlagsBits,
+  type Guild,
+} from "discord.js";
 
 const token = process.env.DISCORD_BOT_TOKEN;
 const apiKey = process.env.OPENDISCORD_API_KEY;
 const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? "8787");
-
 if (!token) throw new Error("DISCORD_BOT_TOKEN is required");
-if (!apiKey || apiKey.length < 32) {
-  throw new Error("OPENDISCORD_API_KEY must be set to a random value of at least 32 characters");
-}
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error("PORT must be a valid TCP port");
-}
+if (!apiKey || apiKey.length < 32) throw new Error("OPENDISCORD_API_KEY must be at least 32 characters");
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be a valid TCP port");
 
 const discord = new Client({ intents: [GatewayIntentBits.Guilds] });
 let ready = false;
+const audit: Array<{ id: string; at: string; guildId: string; actor: string; action: string; target: string; result: "success" | "failure" }> = [];
 
-discord.once("ready", () => {
-  ready = true;
-  console.info(`Discord bot connected as ${discord.user?.tag ?? "unknown"}`);
-});
-
+discord.once("ready", () => { ready = true; console.info(`Discord bot connected as ${discord.user?.tag ?? "unknown"}`); });
 discord.on("error", (error) => console.error("Discord client error", error));
 
-function sendJson(response: ServerResponse, status: number, payload: unknown): void {
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-  });
-  response.end(JSON.stringify(payload));
+function json(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.end(JSON.stringify(value));
+}
+function authorized(req: IncomingMessage): boolean {
+  const header = req.headers.authorization ?? "";
+  const supplied = header.startsWith("Bearer ") ? Buffer.from(header.slice(7)) : Buffer.alloc(0);
+  const expected = Buffer.from(apiKey!);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk.toString();
+    if (raw.length > 32_768) throw new Error("request_too_large");
+  }
+  if (!raw) return {};
+  const value: unknown = JSON.parse(raw);
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_json_object");
+  return value as Record<string, unknown>;
+}
+function str(value: unknown, field: string, max = 100): string {
+  if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(`invalid_${field}`);
+  return value.trim();
+}
+function record(guildId: string, actor: string, action: string, target: string, result: "success" | "failure" = "success") {
+  audit.unshift({ id: crypto.randomUUID(), at: new Date().toISOString(), guildId, actor, action, target, result });
+  if (audit.length > 500) audit.length = 500;
+}
+function guildOrThrow(id: string): Guild {
+  const guild = discord.guilds.cache.get(id);
+  if (!guild) throw new Error("guild_not_found_or_bot_not_installed");
+  return guild;
+}
+function requirePermission(guild: Guild, permission: bigint): void {
+  if (!guild.members.me?.permissions.has(permission)) throw new Error("bot_missing_required_permission");
 }
 
-function isAuthorized(request: IncomingMessage): boolean {
-  const authorization = request.headers.authorization;
-  return typeof authorization === "string" &&
-    authorization.startsWith("Bearer ") &&
-    authorization.slice("Bearer ".length) === apiKey;
-}
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { status: "ok", discordReady: ready });
+  if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
+  if (!ready) return json(res, 503, { error: "discord_not_ready" });
 
-const server = createServer(async (request, response) => {
-  if (request.method === "GET" && request.url === "/health") {
-    sendJson(response, 200, { status: "ok", discordReady: ready });
-    return;
-  }
-
-  if (!isAuthorized(request)) {
-    sendJson(response, 401, { error: "unauthorized" });
-    return;
-  }
-
-  if (request.method === "GET" && request.url === "/v1/guilds") {
-    if (!ready) {
-      sendJson(response, 503, { error: "discord_not_ready" });
-      return;
+  try {
+    if (req.method === "GET" && url.pathname === "/v1/guilds") {
+      const guilds = [...discord.guilds.cache.values()].map(g => ({
+        id: g.id, name: g.name, iconUrl: g.iconURL(), memberCount: g.memberCount, ownerId: g.ownerId,
+        botPermissions: {
+          viewChannels: g.members.me?.permissions.has(PermissionFlagsBits.ViewChannel) ?? false,
+          manageChannels: g.members.me?.permissions.has(PermissionFlagsBits.ManageChannels) ?? false,
+          manageRoles: g.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
+          manageMessages: g.members.me?.permissions.has(PermissionFlagsBits.ManageMessages) ?? false,
+        },
+      }));
+      return json(res, 200, { guilds });
     }
-    const guilds = [...discord.guilds.cache.values()].map((guild) => ({
-      id: guild.id,
-      name: guild.name,
-      iconUrl: guild.iconURL(),
-      memberCount: guild.memberCount,
-      ownerId: guild.ownerId,
-      botPermissions: {
-        viewChannels: guild.members.me?.permissions.has(PermissionFlagsBits.ViewChannel) ?? false,
-        manageChannels: guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels) ?? false,
-        manageRoles: guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
-        manageMessages: guild.members.me?.permissions.has(PermissionFlagsBits.ManageMessages) ?? false,
-      },
-    }));
-    sendJson(response, 200, { guilds });
-    return;
-  }
 
-  const match = request.url?.match(/^\/v1\/guilds\/([0-9]{17,20})\/structure$/);
-  if (request.method === "GET" && match) {
-    if (!ready) {
-      sendJson(response, 503, { error: "discord_not_ready" });
-      return;
-    }
-    const guild = discord.guilds.cache.get(match[1]!);
-    if (!guild) {
-      sendJson(response, 404, { error: "guild_not_found_or_bot_not_installed" });
-      return;
-    }
-    try {
-      const [channels, roles] = await Promise.all([guild.channels.fetch(), guild.roles.fetch()]);
-      sendJson(response, 200, {
-        guild: { id: guild.id, name: guild.name, memberCount: guild.memberCount },
-        channels: [...channels.values()].filter(Boolean).map((channel) => ({
-          id: channel!.id,
-          name: channel!.name,
-          type: channel!.type,
-          parentId: "parentId" in channel! ? channel!.parentId : null,
-          position: channel!.position,
-        })),
-        roles: [...roles.values()].map((role) => ({
-          id: role.id,
-          name: role.name,
-          color: role.hexColor,
-          position: role.position,
-          managed: role.managed,
-          permissions: role.permissions.bitfield.toString(),
-        })),
+    const structure = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/structure$/);
+    if (req.method === "GET" && structure) {
+      const g = guildOrThrow(structure[1]!);
+      const [channels, roles] = await Promise.all([g.channels.fetch(), g.roles.fetch()]);
+      return json(res, 200, {
+        guild: { id: g.id, name: g.name, memberCount: g.memberCount },
+        channels: [...channels.values()].filter(Boolean).map(c => ({ id: c!.id, name: c!.name, type: c!.type, parentId: "parentId" in c! ? c!.parentId : null, position: c!.position })),
+        roles: [...roles.values()].map(r => ({ id: r.id, name: r.name, color: r.hexColor, position: r.position, managed: r.managed, permissions: r.permissions.bitfield.toString() })),
       });
-    } catch (error) {
-      console.error("Guild structure fetch failed", error);
-      sendJson(response, 502, { error: "discord_request_failed" });
     }
-    return;
-  }
 
-  sendJson(response, 404, { error: "not_found" });
+    const channelCreate = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/channels$/);
+    if (req.method === "POST" && channelCreate) {
+      const g = guildOrThrow(channelCreate[1]!); requirePermission(g, PermissionFlagsBits.ManageChannels);
+      const b = await body(req); const name = str(b.name, "name", 100);
+      const kind = b.kind === "voice" ? ChannelType.GuildVoice : b.kind === "category" ? ChannelType.GuildCategory : ChannelType.GuildText;
+      const parent = typeof b.parentId === "string" ? b.parentId : undefined;
+      if (parent && !g.channels.cache.has(parent)) return json(res, 400, { error: "parent_category_not_found" });
+      const created = await g.channels.create({ name, type: kind, ...(parent && kind !== ChannelType.GuildCategory ? { parent } : {}) });
+      record(g.id, "api-key", "channel.create", created.id);
+      return json(res, 201, { channel: { id: created.id, name: created.name, type: created.type, parentId: "parentId" in created ? created.parentId : null } });
+    }
+
+    const channelDelete = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/channels\/([0-9]{17,20})$/);
+    if (req.method === "DELETE" && channelDelete) {
+      if (req.headers["x-opendiscord-confirm"] !== "DELETE") return json(res, 428, { error: "explicit_confirmation_required", confirmationHeader: "X-OpenDiscord-Confirm: DELETE" });
+      const g = guildOrThrow(channelDelete[1]!); requirePermission(g, PermissionFlagsBits.ManageChannels);
+      const channel = await g.channels.fetch(channelDelete[2]!);
+      if (!channel) return json(res, 404, { error: "channel_not_found" });
+      const target = channel.id; await channel.delete("OpenDiscord approved channel deletion");
+      record(g.id, "api-key", "channel.delete", target);
+      return json(res, 200, { deleted: target });
+    }
+
+    const roleCreate = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/roles$/);
+    if (req.method === "POST" && roleCreate) {
+      const g = guildOrThrow(roleCreate[1]!); requirePermission(g, PermissionFlagsBits.ManageRoles);
+      const b = await body(req); const name = str(b.name, "name", 100);
+      const role = await g.roles.create({ name, reason: "OpenDiscord role creation" });
+      record(g.id, "api-key", "role.create", role.id);
+      return json(res, 201, { role: { id: role.id, name: role.name, color: role.hexColor, position: role.position } });
+    }
+
+    const roleDelete = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/roles\/([0-9]{17,20})$/);
+    if (req.method === "DELETE" && roleDelete) {
+      if (req.headers["x-opendiscord-confirm"] !== "DELETE") return json(res, 428, { error: "explicit_confirmation_required", confirmationHeader: "X-OpenDiscord-Confirm: DELETE" });
+      const g = guildOrThrow(roleDelete[1]!); requirePermission(g, PermissionFlagsBits.ManageRoles);
+      const role = await g.roles.fetch(roleDelete[2]!);
+      if (!role) return json(res, 404, { error: "role_not_found" });
+      if (role.managed || role.id === g.id) return json(res, 403, { error: "managed_or_everyone_role_cannot_be_deleted" });
+      await role.delete("OpenDiscord approved role deletion");
+      record(g.id, "api-key", "role.delete", role.id);
+      return json(res, 200, { deleted: role.id });
+    }
+
+    const logs = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/audit$/);
+    if (req.method === "GET" && logs) return json(res, 200, { events: audit.filter(e => e.guildId === logs[1] ).slice(0, 100) });
+    return json(res, 404, { error: "not_found" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "internal_error";
+    const status = message.startsWith("invalid_") ? 400 : message === "guild_not_found_or_bot_not_installed" ? 404 : message === "bot_missing_required_permission" ? 403 : 502;
+    console.error("OpenDiscord request failed", message);
+    return json(res, status, { error: message });
+  }
 });
 
 await discord.login(token);
-server.listen(port, host, () => {
-  console.info(`OpenDiscord API listening on http://${host}:${port}`);
-});
-
-function shutdown(): void {
-  server.close();
-  discord.destroy();
-}
+server.listen(port, host, () => console.info(`OpenDiscord API listening on http://${host}:${port}`));
+function shutdown() { server.close(); discord.destroy(); }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
