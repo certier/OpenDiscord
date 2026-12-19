@@ -1,41 +1,57 @@
 # OpenDiscord backend
 
-The backend owns the Discord bot Gateway connection and proxies an optional OpenCode server. It is deliberately separate from the Android APK.
+The backend owns the Discord bot Gateway connection, OAuth code exchange, and optional OpenCode proxy. It is deliberately separate from the Android APK.
 
-## Local development
+## Setup
 
-1. Install Node.js 22 or newer.
-2. Copy `.env.example` to `.env`.
-3. Create a Discord application and bot in the Discord Developer Portal.
-4. Invite the bot to a test server with the least permissions required. The bot needs Manage Channels and/or Manage Roles only for those corresponding operations.
-5. Set `DISCORD_BOT_TOKEN` and a random `OPENDISCORD_API_KEY` (at least 32 characters) in `.env`.
+1. Install Node.js 22 or newer and copy `.env.example` to `.env`.
+2. Create a Discord application and bot in the Discord Developer Portal.
+3. Add the exact `DISCORD_REDIRECT_URI` value to the OAuth2 redirect list in the Developer Portal.
+4. Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `DISCORD_BOT_TOKEN`, and a random `OPENDISCORD_API_KEY` (at least 32 characters).
+5. Invite the bot to a test server with only the permissions needed for your test.
 6. Optionally set `OPENCODE_BASE_URL` and `OPENCODE_PASSWORD` to a reachable OpenCode server.
 7. Run `npm install && npm run dev`.
 
-The API binds to `127.0.0.1` by default. For remote access, put it behind HTTPS and an authenticated reverse proxy. Never expose this API over public plain HTTP.
+Bind to localhost by default. For remote access, use HTTPS behind a reverse proxy. Never expose this API over public plain HTTP.
 
 ## API
 
-All endpoints except `GET /health` require `Authorization: Bearer <OPENDISCORD_API_KEY>`.
+All endpoints except `GET /health` and the OAuth browser routes require authentication.
 
-- `GET /health` — liveness and bot readiness.
-- `GET /v1/guilds` — guilds visible to the bot and its capability flags.
-- `GET /v1/guilds/:guildId/structure` — channels and roles.
-- `POST /v1/guilds/:guildId/channels` — create a text, voice, or category channel. JSON: `{"name":"rules","kind":"text"}`; kind defaults to text. Optional `parentId` assigns a channel to a category.
-- `DELETE /v1/guilds/:guildId/channels/:channelId` — delete a channel. Requires `X-OpenDiscord-Confirm: DELETE`.
+### Discord OAuth2 user session
+
+- `GET /auth/discord` — starts Authorization Code flow with `identify guilds` scopes and a one-time state.
+- `GET /auth/discord/callback` — exchanges the code server-side and redirects to `opendiscord://oauth/callback?session=…`.
+- `GET /v1/me` — user profile, authenticated with the short-lived OAuth session token.
+- `GET /v1/me/guilds` — guilds the signed-in user can see, using the official OAuth `guilds` scope.
+
+OAuth access tokens and app session tokens remain in backend memory; restart logs the user out. The app session expires within one hour. Do not log tokens. OAuth is for identity and guild discovery, not personal-account automation or unrestricted server control.
+
+### Bot administration API
+
+Use `Authorization: Bearer <OPENDISCORD_API_KEY>`.
+
+- `GET /v1/guilds` — guilds the bot can see and its capability flags.
+- `GET /v1/guilds/:guildId/structure` — channel and role inventory.
+- `POST /v1/guilds/:guildId/channels` — create text, voice, or category channel. JSON: `{"name":"rules","kind":"text"}`; optional `parentId`.
+- `DELETE /v1/guilds/:guildId/channels/:channelId` — requires `X-OpenDiscord-Confirm: DELETE`.
 - `POST /v1/guilds/:guildId/roles` — create a role. JSON: `{"name":"Moderator"}`.
-- `DELETE /v1/guilds/:guildId/roles/:roleId` — delete an unmanaged role. Requires `X-OpenDiscord-Confirm: DELETE`.
-- `GET /v1/guilds/:guildId/audit` — in-memory action audit for the current process.
-- `GET /v1/opencode/sessions` — list OpenCode sessions when configured.
-- `POST /v1/opencode/sessions` — create an OpenCode session.
-- `POST /v1/opencode/sessions/:sessionId/message` — send a message to an OpenCode session.
+- `DELETE /v1/guilds/:guildId/roles/:roleId` — delete an unmanaged role; requires explicit confirmation header.
+- `GET /v1/guilds/:guildId/audit` — in-memory action audit for this process.
 
-Mutation endpoints check the bot's Manage Channels / Manage Roles permissions. This first API iteration does not yet implement permission-overwrite editing, a durable audit database, OAuth user sessions, or a full approval-plan engine. Do not expose the API to untrusted clients.
+### OpenCode proxy
 
-## Secrets
+Use the app API key:
+- `GET /v1/opencode/sessions` — list sessions.
+- `POST /v1/opencode/sessions` — create a session.
+- `POST /v1/opencode/sessions/:sessionId/message` — send a prompt.
 
-Never commit `.env`, bot tokens, OAuth secrets, OpenCode passwords, or production API keys. Bot tokens and OpenCode credentials stay server-side and are never returned to the Android client or included in model prompts. Rotate credentials immediately if exposed.
+The OpenCode password stays on the backend. The current proxy is a minimal bridge; the full AndCode-native session/event/permission UI is still being integrated.
 
-## Discord scope
+## Security notes
 
-The bot requests only the `Guilds` Gateway intent. It does not request Message Content, Guild Members, or Presence privileged intents. It does not automate user accounts or access personal DMs.
+- Never commit `.env`, bot tokens, OAuth secrets, OpenCode passwords, or production API keys.
+- Bot tokens and OpenCode credentials never go into the APK or model prompts.
+- Rotate any credential that may have been exposed.
+- The bot currently requests only the `Guilds` Gateway intent. It does not request Message Content, Guild Members, or Presence privileged intents.
+- Server changes are restricted by bot permissions; channel/role deletion requires an explicit confirmation header.
