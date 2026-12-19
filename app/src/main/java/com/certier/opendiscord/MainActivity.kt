@@ -1,6 +1,8 @@
 package com.certier.opendiscord
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -63,9 +65,12 @@ private val Panel = Color(0xFF151923)
 private val Accent = Color(0xFF8B7CFF)
 private val Muted = Color(0xFF9AA3B2)
 
+object DiscordOAuthSession { var token by mutableStateOf<String?>(null) }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiscordOAuthSession.token = intent?.data?.getQueryParameter("session") ?: DiscordOAuthSession.token
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -79,6 +84,12 @@ class MainActivity : ComponentActivity() {
                 OpenDiscordApp()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        DiscordOAuthSession.token = intent.data?.getQueryParameter("session")
     }
 }
 
@@ -205,7 +216,9 @@ private fun ServersScreen() {
     var servers by remember { mutableStateOf<List<ServerItem>>(emptyList()) }
     var selected by remember { mutableStateOf<ServerItem?>(null) }
     var structure by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Enter your backend address and API key to connect.") }
+    var status by remember { mutableStateOf("Sign in with Discord, then connect your bot backend.") }
+    var identity by remember { mutableStateOf("") }
+    var myGuilds by remember { mutableStateOf<List<String>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
@@ -222,7 +235,8 @@ private fun ServersScreen() {
                         requestMethod = method
                         connectTimeout = 10000
                         readTimeout = 15000
-                        setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+                        val credential = if (path.startsWith("/v1/me")) DiscordOAuthSession.token.orEmpty() else apiKey.trim()
+                        setRequestProperty("Authorization", "Bearer $credential")
                         setRequestProperty("Accept", "application/json")
                         if (payload != null) {
                             doOutput = true
@@ -250,6 +264,34 @@ private fun ServersScreen() {
         Text("Connect your bot", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         OutlinedTextField(value = apiUrl, onValueChange = { apiUrl = it }, label = { Text("Backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(onClick = {
+            try {
+                val loginUrl = apiUrl.trim().trimEnd('/') + "/auth/discord"
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)))
+            } catch (e: Exception) { status = "Could not open Discord login: ${e.message}" }
+        }, modifier = Modifier.fillMaxWidth()) { Text(if (DiscordOAuthSession.token == null) "Sign in with your Discord account" else "Discord account connected") }
+        if (DiscordOAuthSession.token != null) {
+            Button(onClick = {
+                request("/v1/me") { raw ->
+                    try {
+                        val user = JSONObject(raw).getJSONObject("user")
+                        identity = "${user.optString("username")}  •  ID ${user.optString("id")}"
+                        status = "Discord OAuth session active."
+                    } catch (e: Exception) { status = "Could not read Discord profile: ${e.message}" }
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Verify signed-in account") }
+            Button(onClick = {
+                request("/v1/me/guilds") { raw ->
+                    try {
+                        val array = JSONObject(raw).optJSONArray("guilds") ?: JSONArray()
+                        myGuilds = (0 until array.length()).map { i -> array.getJSONObject(i).optString("name") }
+                        status = "Discord account can see ${myGuilds.size} guild(s)."
+                    } catch (e: Exception) { status = "Could not load your guild list: ${e.message}" }
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Load guilds from my Discord account") }
+            if (identity.isNotBlank()) Text("Signed in: $identity", color = Accent)
+            myGuilds.forEach { Text("• $it", color = Muted) }
+        }
         Button(onClick = {
             if (apiKey.length < 32) { status = "API key must be at least 32 characters." }
             else request("/v1/guilds") { raw ->
