@@ -6,10 +6,10 @@ OpenDiscord is an Android-first Discord server administration app built around a
 
 - Native Kotlin + Jetpack Compose Android client.
 - Live Discord bot backend with guild discovery and channel/role structure inspection.
-- Guarded create-channel and create-role operations; explicit confirmation required for channel and role deletion.
+- Direct create-channel and create-role operations; explicit confirmation required for channel and role deletion. AI-proposed creates require explicit in-app approval.
 - In-memory audit events for bot actions.
 - Server-side OpenCode session proxy (list/create sessions and send prompts).
-- MCP endpoint exposing Discord guild inspection, channel/role creation, and activity tools to the OpenCode agent.
+- MCP endpoint exposing Discord guild inspection, channel/role proposals, and activity tools to the OpenCode agent; mutations require user approval in the app.
 - Real Discord OAuth2 Authorization Code login using the official `identify guilds` scopes, server-side code exchange, an app deep link, and short-lived app sessions.
 - AndCode upstream source imported at `third_party/and-code/`, including its OpenCode API, session, ACP, workspace, runtime, and UI implementation, with the upstream MIT license retained.
 - GitHub Actions for Android build and backend type-check/build.
@@ -26,7 +26,7 @@ OAuth sign-in identifies the real Discord user and lists guilds visible under th
 
 ## Current gaps
 
-This is not yet a finished release. The AndCode upstream is imported but not yet merged into the active app module; the current Android UI is still a smaller OpenDiscord client. The current Agent tab can create OpenCode sessions and send prompts through the backend. The OpenCode server must be configured with the remote `opendiscord` MCP server documented in `backend/README.md` before its agent can call Discord tools. Native event streaming, approval UI, permission-overwrite editing, persistent audit storage, and signed release builds remain to be integrated and verified.
+This is not yet a finished release. The AndCode upstream source is preserved under `third_party/and-code/` but is not yet the active Android application module. The current Agent tab creates OpenCode sessions, sends prompts, and provides an approval queue for AI-proposed channel/role creation. The OpenCode server must be configured with the remote `opendiscord` MCP server documented in `backend/README.md` before its agent can call Discord tools. Native AndCode event streaming/runtime UI, permission-overwrite editing, persistent audit storage, and signed release builds remain to be integrated and verified.
 
 ## License
 
