@@ -10,7 +10,8 @@ The backend owns the Discord bot Gateway connection, OAuth code exchange, and op
 4. Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `DISCORD_BOT_TOKEN`, and a random `OPENDISCORD_API_KEY` (at least 32 characters).
 5. Invite the bot to a test server with only the permissions needed for your test.
 6. Optionally set `OPENCODE_BASE_URL` and `OPENCODE_PASSWORD` to a reachable OpenCode server.
-7. Run `npm install && npm run dev`.
+7. Set `OPENDISCORD_AUDIT_FILE` to a persistent writable path if deploying in a container (default: `./data/audit.jsonl`). Mount that directory as a persistent volume.
+8. Run `npm install && npm run dev`.
 
 Bind to localhost by default. For remote access, use HTTPS behind a reverse proxy. Never expose this API over public plain HTTP.
 
@@ -25,7 +26,7 @@ All endpoints except `GET /health` and the OAuth browser routes require authenti
 - `GET /v1/me` — user profile, authenticated with the short-lived OAuth session token.
 - `GET /v1/me/guilds` — guilds the signed-in user can see, using the official OAuth `guilds` scope.
 
-OAuth access tokens and app session tokens remain in backend memory; restart logs the user out. The app session expires within one hour. Do not log tokens. OAuth is for identity and guild discovery, not personal-account automation or unrestricted server control.
+OAuth access tokens and app session tokens remain in backend memory; restart logs the user out. Audit events are stored as JSON Lines at `OPENDISCORD_AUDIT_FILE` and the latest 500 are loaded on startup. The app session expires within one hour. Do not log tokens. OAuth is for identity and guild discovery, not personal-account automation or unrestricted server control.
 
 ### Bot administration API
 
@@ -41,7 +42,8 @@ Use `Authorization: Bearer <OPENDISCORD_API_KEY>`.
 - `DELETE /v1/guilds/:guildId/channels/:channelId` — requires `X-OpenDiscord-Confirm: DELETE`.
 - `POST /v1/guilds/:guildId/roles` — create a role. JSON: `{"name":"Moderator"}`.
 - `DELETE /v1/guilds/:guildId/roles/:roleId` — delete an unmanaged role; requires explicit confirmation header.
-- `GET /v1/guilds/:guildId/audit` — in-memory action audit for this process.
+- `GET /v1/audit` — recent persisted action events across all bot-connected servers.
+- `GET /v1/guilds/:guildId/audit` — recent persisted events for one server.
 
 ### OpenCode proxy
 
@@ -75,6 +77,7 @@ Set `OPENDISCORD_API_KEY` in the OpenCode process environment to the same secret
 ## Security notes
 
 - Never commit `.env`, bot tokens, OAuth secrets, OpenCode passwords, or production API keys.
+- Keep the audit file on a private persistent volume; it contains guild IDs and action metadata.
 - Bot tokens and OpenCode credentials never go into the APK or model prompts.
 - Rotate any credential that may have been exposed.
 - The bot currently requests only the `Guilds` Gateway intent. It does not request Message Content, Guild Members, or Presence privileged intents.
