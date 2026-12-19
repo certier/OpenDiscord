@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual, randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
   ChannelType,
   Client,
@@ -27,6 +29,7 @@ let ready = false;
 const audit: Array<{ id: string; at: string; guildId: string; actor: string; action: string; target: string; result: "success" | "failure" }> = [];
 type PendingApproval = { id: string; createdAt: string; expiresAt: number; guildId: string; action: "create_channel" | "create_role"; args: Record<string, string> };
 const pendingApprovals = new Map<string, PendingApproval>();
+const auditFile = process.env.OPENDISCORD_AUDIT_FILE ?? "./data/audit.jsonl";
 
 discord.once("ready", () => { ready = true; console.info(`Discord bot connected as ${discord.user?.tag ?? "unknown"}`); });
 discord.on("error", (error) => console.error("Discord client error", error));
@@ -69,8 +72,11 @@ function str(value: unknown, field: string, max = 100): string {
   return value.trim();
 }
 function record(guildId: string, actor: string, action: string, target: string, result: "success" | "failure" = "success") {
-  audit.unshift({ id: crypto.randomUUID(), at: new Date().toISOString(), guildId, actor, action, target, result });
+  const event = { id: crypto.randomUUID(), at: new Date().toISOString(), guildId, actor, action, target, result };
+  audit.unshift(event);
   if (audit.length > 500) audit.length = 500;
+  try { appendFileSync(auditFile, JSON.stringify(event) + String.fromCharCode(10), "utf8"); }
+  catch (error) { console.error("Audit persistence failed", error); }
 }
 function guildOrThrow(id: string): Guild {
   const guild = discord.guilds.cache.get(id);
@@ -79,6 +85,12 @@ function guildOrThrow(id: string): Guild {
 }
 function requirePermission(guild: Guild, permission: bigint): void {
   if (!guild.members.me?.permissions.has(permission)) throw new Error("bot_missing_required_permission");
+}
+
+mkdirSync(dirname(auditFile), { recursive: true });
+if (existsSync(auditFile)) {
+  const lines = readFileSync(auditFile, "utf8").split(String.fromCharCode(10)).filter(Boolean).slice(-500).reverse();
+  for (const line of lines) { try { audit.push(JSON.parse(line) as (typeof audit)[number]); } catch { console.warn("Skipping malformed audit record"); } }
 }
 
 const server = createServer(async (req, res) => {
@@ -268,6 +280,8 @@ const server = createServer(async (req, res) => {
 
   if (!ready) return json(res, 503, { error: "discord_not_ready" });
 
+
+    if (req.method === "GET" && url.pathname === "/v1/audit") return json(res, 200, { events: audit.slice(0, 200) });
 
     if (req.method === "GET" && url.pathname === "/v1/guilds") {
       const guilds = [...discord.guilds.cache.values()].map(g => ({
