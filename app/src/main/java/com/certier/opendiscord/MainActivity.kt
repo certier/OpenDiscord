@@ -295,6 +295,16 @@ private fun ServersScreen() {
             } catch (e: Exception) { status = "Could not open Discord login: ${e.message}" }
         }, modifier = Modifier.fillMaxWidth()) { Text(if (DiscordOAuthSession.token == null) "Sign in with your Discord account" else "Discord account connected") }
         if (DiscordOAuthSession.token != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Discord OAuth connected", color = Accent, modifier = Modifier.weight(1f))
+                Button(onClick = {
+                    DiscordOAuthSession.token = null
+                    SecureStore.put(context, "oauth_session", null)
+                    identity = ""
+                    myGuilds = emptyList()
+                    status = "Signed out of Discord."
+                }) { Text("Sign out") }
+            }
             Button(onClick = {
                 request("/v1/me") { raw ->
                     try {
@@ -513,6 +523,7 @@ private fun AgentScreen() {
             }
         }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Agent working…" else "Send to OpenCode") }
         HorizontalDivider(color = Color(0xFF303542))
+        Text("AI actions are proposals only. Nothing changes on Discord until you tap Approve below.", color = Accent, style = MaterialTheme.typography.bodySmall)
         Text("AGENT RESPONSE", color = Muted, style = MaterialTheme.typography.labelLarge)
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             item { Text(transcript, color = Color(0xFFE1E4ED), style = MaterialTheme.typography.bodySmall) }
