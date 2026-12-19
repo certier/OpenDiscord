@@ -81,6 +81,7 @@ function requirePermission(guild: Guild, permission: bigint): void {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  try {
   if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { status: "ok", discordReady: ready, discordOAuthConfigured: Boolean(oauthClientId && oauthClientSecret && oauthRedirectUri), openCodeConfigured: Boolean(process.env.OPENCODE_BASE_URL) });
 
   if (req.method === "GET" && url.pathname === "/auth/discord") {
@@ -138,7 +139,7 @@ const server = createServer(async (req, res) => {
   if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
   if (!ready) return json(res, 503, { error: "discord_not_ready" });
 
-  try {
+
     if (req.method === "GET" && url.pathname === "/v1/guilds") {
       const guilds = [...discord.guilds.cache.values()].map(g => ({
         id: g.id, name: g.name, iconUrl: g.iconURL(), memberCount: g.memberCount, ownerId: g.ownerId,
