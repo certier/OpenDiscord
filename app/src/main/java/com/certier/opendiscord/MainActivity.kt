@@ -101,7 +101,8 @@ private fun OpenDiscordApp() {
         Destination("Home", Icons.Default.Dashboard),
         Destination("Servers", Icons.Default.Groups),
         Destination("Cleaner", Icons.Default.CleaningServices),
-        Destination("Activity", Icons.Default.History)
+        Destination("Activity", Icons.Default.History),
+        Destination("Agent", Icons.Default.AutoAwesome)
     )
     var selected by remember { mutableIntStateOf(0) }
 
@@ -124,7 +125,8 @@ private fun OpenDiscordApp() {
             0 -> HomeScreen(Modifier.padding(padding))
             1 -> ServersScreen()
             2 -> PlaceholderScreen("Server cleaner", "Audit channels, roles, and permission problems. No changes are made until you approve a plan.")
-            else -> PlaceholderScreen("Activity log", "Every applied change will be recorded here with its result.")
+            3 -> PlaceholderScreen("Activity log", "Every applied change will be recorded here with its result.")
+            else -> AgentScreen()
         }
     }
 }
@@ -333,6 +335,90 @@ private fun ServersScreen() {
             }
             if (structure.isBlank()) Text("Loading server structure…", color = Muted)
             else Text(structure.take(7000), color = Color(0xFFD6D9E2), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun AgentScreen() {
+    var backend by rememberSaveable { mutableStateOf("http://10.0.2.2:8787") }
+    var key by rememberSaveable { mutableStateOf("") }
+    var sessionId by rememberSaveable { mutableStateOf("") }
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var transcript by remember { mutableStateOf("Connect an OpenCode server through the OpenDiscord backend, then create a session.") }
+    var busy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    fun call(path: String, method: String = "GET", payload: JSONObject? = null, result: (String) -> Unit) {
+        if (busy) return
+        if (key.length < 32) { transcript = "Enter the backend API key (at least 32 characters)."; return }
+        busy = true
+        (context as? ComponentActivity)?.lifecycleScope?.launch {
+            val response = withContext(Dispatchers.IO) {
+                try {
+                    val url = URL(backend.trim().trimEnd('/') + path)
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = method
+                        connectTimeout = 10000
+                        readTimeout = 120000
+                        setRequestProperty("Authorization", "Bearer ${key.trim()}")
+                        setRequestProperty("Accept", "application/json")
+                        if (payload != null) {
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json")
+                            outputStream.use { it.write(payload.toString().toByteArray()) }
+                        }
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+                    conn.disconnect()
+                    if (code !in 200..299) throw IllegalStateException("HTTP $code: $text")
+                    text
+                } catch (e: Exception) { "ERROR: ${e.message ?: "OpenCode request failed"}" }
+            }
+            busy = false
+            if (response.startsWith("ERROR:")) transcript = response.removePrefix("ERROR: ")
+            else result(response)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("OPENCODE AGENT", color = Accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("Talk to your server", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        OutlinedTextField(value = backend, onValueChange = { backend = it }, label = { Text("OpenDiscord backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                call("/v1/opencode/sessions", method = "POST", payload = JSONObject().put("title", "OpenDiscord server session")) { raw ->
+                    try {
+                        val obj = JSONObject(raw)
+                        sessionId = obj.optString("id", obj.optString("sessionId"))
+                        transcript = if (sessionId.isNotBlank()) "OpenCode session ready: $sessionId" else raw
+                    } catch (_: Exception) { transcript = raw }
+                }
+            }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("New session") }
+            Button(onClick = {
+                call("/v1/opencode/sessions") { raw -> transcript = raw.take(6000) }
+            }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("List sessions") }
+        }
+        OutlinedTextField(value = sessionId, onValueChange = { sessionId = it }, label = { Text("OpenCode session ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("Tell the agent what to do…") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+        Button(onClick = {
+            val id = sessionId.trim()
+            if (id.isBlank() || prompt.isBlank()) { transcript = "Create/select a session and enter a prompt first." }
+            else {
+                val message = prompt.trim()
+                call("/v1/opencode/sessions/$id/message", "POST", JSONObject().put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", message)))) { raw ->
+                    transcript = raw.take(10000)
+                    prompt = ""
+                }
+            }
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Agent working…" else "Send to OpenCode") }
+        HorizontalDivider(color = Color(0xFF303542))
+        Text("AGENT RESPONSE", color = Muted, style = MaterialTheme.typography.labelLarge)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            item { Text(transcript, color = Color(0xFFE1E4ED), style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
