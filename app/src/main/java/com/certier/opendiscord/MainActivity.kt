@@ -144,8 +144,8 @@ private fun OpenDiscordApp() {
         when (selected) {
             0 -> HomeScreen(Modifier.padding(padding))
             1 -> ServersScreen()
-            2 -> PlaceholderScreen("Server cleaner", "Audit channels, roles, and permission problems. No changes are made until you approve a plan.")
-            3 -> PlaceholderScreen("Activity log", "Every applied change will be recorded here with its result.")
+            2 -> CleanerScreen()
+            3 -> ActivityScreen()
             else -> AgentScreen()
         }
     }
@@ -408,6 +408,140 @@ private fun ServersScreen() {
     }
 }
 
+private suspend fun backendGet(base: String, key: String, path: String): String = withContext(Dispatchers.IO) {
+    val connection = (URL(base.trim().trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10000
+        readTimeout = 20000
+        setRequestProperty("Authorization", "Bearer " + key.trim())
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+        if (code !in 200..299) throw IllegalStateException("HTTP " + code + ": " + runCatching { JSONObject(text).optString("error", text) }.getOrDefault(text))
+        text
+    } finally { connection.disconnect() }
+}
+@Composable
+private fun ActivityScreen() {
+    val context = LocalContext.current
+    val backend = SecureStore.get(context, "backend_url") ?: "http://10.0.2.2:8787"
+    val key = SecureStore.get(context, "backend_api_key").orEmpty()
+    var events by remember { mutableStateOf<List<String>>(emptyList()) }
+    var status by remember { mutableStateOf("Load the latest recorded server changes.") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(Ink).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("ACTIVITY", color = Accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("Server history", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Button(onClick = {
+            if (key.length < 32) status = "Connect your backend and enter its API key in Servers first."
+            else {
+                busy = true
+                (context as? ComponentActivity)?.lifecycleScope?.launch {
+                    try {
+                        val raw = backendGet(backend, key, "/v1/audit")
+                        val array = JSONObject(raw).optJSONArray("events") ?: JSONArray()
+                        events = (0 until array.length()).map { i ->
+                            val item = array.getJSONObject(i)
+                            item.optString("at") + "  •  " + item.optString("action") + "  •  " + item.optString("target") + "  •  guild " + item.optString("guildId")
+                        }
+                        status = "Loaded " + events.size + " recent event(s)."
+                    } catch (e: Exception) { status = e.message ?: "Could not load activity." }
+                    finally { busy = false }
+                }
+            }
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Loading…" else "Refresh activity") }
+        Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(events.size) { i ->
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth()) {
+                    Text(events[i], color = Color(0xFFE1E4ED), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CleanerScreen() {
+    val context = LocalContext.current
+    val backend = SecureStore.get(context, "backend_url") ?: "http://10.0.2.2:8787"
+    val key = SecureStore.get(context, "backend_api_key").orEmpty()
+    var servers by remember { mutableStateOf<List<ServerItem>>(emptyList()) }
+    var report by remember { mutableStateOf<List<String>>(emptyList()) }
+    var status by remember { mutableStateOf("Run a read-only audit of a bot-connected server.") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(Ink).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("SERVER CLEANER", color = Accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("Find configuration clutter", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Read-only scan. It never deletes or edits anything.", color = Muted)
+        Button(onClick = {
+            if (key.length < 32) status = "Connect your backend and enter its API key in Servers first."
+            else {
+                busy = true
+                (context as? ComponentActivity)?.lifecycleScope?.launch {
+                    try {
+                        val raw = backendGet(backend, key, "/v1/guilds")
+                        val array = JSONObject(raw).optJSONArray("guilds") ?: JSONArray()
+                        servers = (0 until array.length()).map { i ->
+                            val g = array.getJSONObject(i)
+                            ServerItem(g.optString("id"), g.optString("name"), g.optInt("memberCount"), 0, 0)
+                        }
+                        status = "Choose a server to inspect. Found " + servers.size + " bot-connected server(s)."
+                    } catch (e: Exception) { status = e.message ?: "Could not load servers." }
+                    finally { busy = false }
+                }
+            }
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Load servers") }
+        Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(servers.size) { i ->
+                val server = servers[i]
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(server.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Button(onClick = {
+                            busy = true
+                            (context as? ComponentActivity)?.lifecycleScope?.launch {
+                                try {
+                                    val raw = backendGet(backend, key, "/v1/guilds/" + server.id + "/structure")
+                                    val data = JSONObject(raw)
+                                    val channels = data.optJSONArray("channels") ?: JSONArray()
+                                    val roles = data.optJSONArray("roles") ?: JSONArray()
+                                    val names = (0 until channels.length()).map { channels.getJSONObject(it).optString("name").lowercase() }
+                                    val duplicateCount = names.groupingBy { it }.eachCount().count { it.value > 1 }
+                                    val categories = (0 until channels.length()).map { channels.getJSONObject(it) }.filter { it.optInt("type") == 4 }
+                                    val emptyCategories = categories.count { category -> (0 until channels.length()).none { channels.getJSONObject(it).optString("parentId") == category.optString("id") } }
+                                    val uncategorized = (0 until channels.length()).count { index ->
+                                        val channel = channels.getJSONObject(index)
+                                        (channel.optInt("type") == 0 || channel.optInt("type") == 5) && channel.isNull("parentId")
+                                    }
+                                    report = listOf(
+                                        server.name + " — read-only audit",
+                                        "Channels: " + channels.length(),
+                                        "Roles: " + roles.length(),
+                                        "Duplicate channel-name groups: " + duplicateCount,
+                                        "Text/announcement channels outside categories: " + uncategorized,
+                                        "Empty categories: " + emptyCategories,
+                                        "No changes were made. Review each finding before deciding what to change."
+                                    )
+                                    status = "Audit complete for " + server.name
+                                } catch (e: Exception) { status = e.message ?: "Audit failed." }
+                                finally { busy = false }
+                            }
+                        }, enabled = !busy) { Text("Audit") }
+                    }
+                }
+            }
+        }
+        if (report.isNotEmpty()) {
+            HorizontalDivider(color = Color(0xFF303542))
+            report.forEach { Text(it, color = Color(0xFFE1E4ED), style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
 @Composable
 private fun AgentScreen() {
     val context = LocalContext.current
