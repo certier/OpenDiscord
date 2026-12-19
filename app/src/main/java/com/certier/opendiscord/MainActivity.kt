@@ -400,6 +400,7 @@ private fun ServersScreen() {
 
 @Composable
 private fun AgentScreen() {
+    val context = LocalContext.current
     var backend by rememberSaveable { mutableStateOf(SecureStore.get(context, "backend_url") ?: "http://10.0.2.2:8787") }
     var key by rememberSaveable { mutableStateOf(SecureStore.get(context, "backend_api_key") ?: "") }
     var sessionId by rememberSaveable { mutableStateOf("") }
@@ -407,7 +408,6 @@ private fun AgentScreen() {
     var transcript by remember { mutableStateOf("Connect an OpenCode server through the OpenDiscord backend, then create a session.") }
     var approvals by remember { mutableStateOf<List<ApprovalItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
-    val context = LocalContext.current
 
     fun call(path: String, method: String = "GET", payload: JSONObject? = null, result: (String) -> Unit) {
         if (busy) return
