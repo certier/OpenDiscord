@@ -137,6 +137,99 @@ const server = createServer(async (req, res) => {
   }
 
   if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
+
+  if (url.pathname === "/mcp") {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Use POST for MCP requests." }, id: null }));
+    }
+    if (!ready) return json(res, 503, { error: "discord_not_ready" });
+    const rpc = await body(req);
+    const id = rpc.id ?? null;
+    const method = rpc.method;
+    const params = (rpc.params && typeof rpc.params === "object" ? rpc.params : {}) as Record<string, unknown>;
+    if (method === "notifications/initialized" || method === "notifications/cancelled") {
+      res.writeHead(202, { "cache-control": "no-store" });
+      return res.end();
+    }
+    if (method === "initialize") {
+      return json(res, 200, {
+        jsonrpc: "2.0", id,
+        result: {
+          protocolVersion: "2025-11-25",
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "opendiscord", version: "0.2.0" },
+          instructions: "OpenDiscord manages Discord guilds through the installed bot. Inspect first. Only act in guilds the bot is installed in. Never claim an action succeeded unless the tool result confirms it.",
+        },
+      });
+    }
+    if (method === "ping") return json(res, 200, { jsonrpc: "2.0", id, result: {} });
+    if (method === "tools/list") {
+      return json(res, 200, {
+        jsonrpc: "2.0", id,
+        result: { tools: [
+          { name: "list_servers", description: "List Discord servers where the OpenDiscord bot is installed, including its permissions.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+          { name: "inspect_server", description: "Read a server's channels and roles before planning changes.", inputSchema: { type: "object", properties: { guildId: { type: "string", description: "Discord guild ID" } }, required: ["guildId"], additionalProperties: false } },
+          { name: "create_channel", description: "Create a text, voice, or category channel in a bot-connected server. Only call when the user explicitly asked for this change. The bot must have Manage Channels.", inputSchema: { type: "object", properties: { guildId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 }, kind: { type: "string", enum: ["text", "voice", "category"] }, parentId: { type: "string", description: "Optional category ID for a text or voice channel" } }, required: ["guildId", "name", "kind"], additionalProperties: false } },
+          { name: "create_role", description: "Create a basic role in a bot-connected server. Only call when the user explicitly asked for this change. Does not grant any permissions. The bot must have Manage Roles.", inputSchema: { type: "object", properties: { guildId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 } }, required: ["guildId", "name"], additionalProperties: false } },
+          { name: "get_server_activity", description: "Read recent OpenDiscord action events for one server.", inputSchema: { type: "object", properties: { guildId: { type: "string" } }, required: ["guildId"], additionalProperties: false } },
+        ] },
+      });
+    }
+    if (method === "tools/call") {
+      const name = typeof params.name === "string" ? params.name : "";
+      const args = (params.arguments && typeof params.arguments === "object" ? params.arguments : {}) as Record<string, unknown>;
+      try {
+        let result: unknown;
+        if (name === "list_servers") {
+          result = [...discord.guilds.cache.values()].map(g => ({
+            id: g.id, name: g.name, memberCount: g.memberCount,
+            permissions: {
+              viewChannels: g.members.me?.permissions.has(PermissionFlagsBits.ViewChannel) ?? false,
+              manageChannels: g.members.me?.permissions.has(PermissionFlagsBits.ManageChannels) ?? false,
+              manageRoles: g.members.me?.permissions.has(PermissionFlagsBits.ManageRoles) ?? false,
+            },
+          }));
+        } else if (name === "inspect_server") {
+          const g = guildOrThrow(str(args.guildId, "guild_id", 20));
+          const [channels, roles] = await Promise.all([g.channels.fetch(), g.roles.fetch()]);
+          result = {
+            guild: { id: g.id, name: g.name, memberCount: g.memberCount },
+            channels: [...channels.values()].filter(Boolean).map(ch => ({ id: ch!.id, name: ch!.name, type: ch!.type, parentId: "parentId" in ch! ? ch!.parentId : null, position: ch!.position })),
+            roles: [...roles.values()].map(role => ({ id: role.id, name: role.name, position: role.position, managed: role.managed, permissions: role.permissions.bitfield.toString() })),
+          };
+        } else if (name === "create_channel") {
+          const g = guildOrThrow(str(args.guildId, "guild_id", 20));
+          requirePermission(g, PermissionFlagsBits.ManageChannels);
+          const channelName = str(args.name, "name", 100);
+          const kind = args.kind === "voice" ? ChannelType.GuildVoice : args.kind === "category" ? ChannelType.GuildCategory : args.kind === "text" ? ChannelType.GuildText : null;
+          if (kind === null) throw new Error("invalid_channel_kind");
+          const parentId = typeof args.parentId === "string" ? args.parentId : undefined;
+          if (parentId && (!g.channels.cache.has(parentId) || kind === ChannelType.GuildCategory)) throw new Error("invalid_parent_category");
+          const created = await g.channels.create({ name: channelName, type: kind, ...(parentId ? { parent: parentId } : {}), reason: "User-approved through OpenDiscord AI agent" });
+          record(g.id, "opencode-agent", "channel.create", created.id);
+          result = { created: true, id: created.id, name: created.name, type: created.type };
+        } else if (name === "create_role") {
+          const g = guildOrThrow(str(args.guildId, "guild_id", 20));
+          requirePermission(g, PermissionFlagsBits.ManageRoles);
+          const role = await g.roles.create({ name: str(args.name, "name", 100), reason: "User-approved through OpenDiscord AI agent" });
+          record(g.id, "opencode-agent", "role.create", role.id);
+          result = { created: true, id: role.id, name: role.name, permissions: role.permissions.bitfield.toString() };
+        } else if (name === "get_server_activity") {
+          const guildId = str(args.guildId, "guild_id", 20);
+          result = audit.filter(event => event.guildId === guildId).slice(0, 100);
+        } else {
+          return json(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Unknown OpenDiscord tool." }], isError: true } });
+        }
+        return json(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false } });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "tool_failed";
+        return json(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: message }], isError: true } });
+      }
+    }
+    return json(res, 200, { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+  }
+
   if (!ready) return json(res, 503, { error: "discord_not_ready" });
 
 
