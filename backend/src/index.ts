@@ -25,6 +25,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT m
 const discord = new Client({ intents: [GatewayIntentBits.Guilds] });
 let ready = false;
 const audit: Array<{ id: string; at: string; guildId: string; actor: string; action: string; target: string; result: "success" | "failure" }> = [];
+type PendingApproval = { id: string; createdAt: string; expiresAt: number; guildId: string; action: "create_channel" | "create_role"; args: Record<string, string> };
+const pendingApprovals = new Map<string, PendingApproval>();
 
 discord.once("ready", () => { ready = true; console.info(`Discord bot connected as ${discord.user?.tag ?? "unknown"}`); });
 discord.on("error", (error) => console.error("Discord client error", error));
@@ -138,6 +140,39 @@ const server = createServer(async (req, res) => {
 
   if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
 
+  // Mutations proposed by AI remain inert until the user approves them in the app.
+  for (const [id, item] of pendingApprovals) if (item.expiresAt <= Date.now()) pendingApprovals.delete(id);
+  if (req.method === "GET" && url.pathname === "/v1/approvals") {
+    return json(res, 200, { approvals: [...pendingApprovals.values()].map(({ expiresAt, ...item }) => ({ ...item, expiresAt: new Date(expiresAt).toISOString() })) });
+  }
+  const approvalRoute = url.pathname.match(new RegExp("^/v1/approvals/([a-f0-9-]+)/(approve|reject)$"));
+  if (req.method === "POST" && approvalRoute) {
+    if (!ready) return json(res, 503, { error: "discord_not_ready" });
+    const approval = pendingApprovals.get(approvalRoute[1]!);
+    if (!approval || approval.expiresAt <= Date.now()) { pendingApprovals.delete(approvalRoute[1]!); return json(res, 404, { error: "approval_not_found_or_expired" }); }
+    pendingApprovals.delete(approval.id);
+    if (approvalRoute[2] === "reject") { record(approval.guildId, "user", "approval.rejected", approval.id); return json(res, 200, { rejected: true, id: approval.id }); }
+    const guild = guildOrThrow(approval.guildId);
+    if (approval.action === "create_channel") {
+      requirePermission(guild, PermissionFlagsBits.ManageChannels);
+      const name = str(approval.args.name, "name", 100);
+      const kind = approval.args.kind === "voice" ? ChannelType.GuildVoice : approval.args.kind === "category" ? ChannelType.GuildCategory : approval.args.kind === "text" ? ChannelType.GuildText : null;
+      if (kind === null) return json(res, 400, { error: "invalid_channel_kind" });
+      const parentId = approval.args.parentId || undefined;
+      if (parentId) { const parent = await guild.channels.fetch(parentId); if (!parent || parent.type !== ChannelType.GuildCategory || kind === ChannelType.GuildCategory) return json(res, 400, { error: "invalid_parent_category" }); }
+      const channel = await guild.channels.create({ name, type: kind, ...(parentId ? { parent: parentId } : {}), reason: "User-approved OpenDiscord agent proposal" });
+      record(guild.id, "user", "channel.create", channel.id);
+      return json(res, 200, { approved: true, created: { id: channel.id, name: channel.name, type: channel.type } });
+    }
+    if (approval.action === "create_role") {
+      requirePermission(guild, PermissionFlagsBits.ManageRoles);
+      const role = await guild.roles.create({ name: str(approval.args.name, "name", 100), reason: "User-approved OpenDiscord agent proposal" });
+      record(guild.id, "user", "role.create", role.id);
+      return json(res, 200, { approved: true, created: { id: role.id, name: role.name, permissions: role.permissions.bitfield.toString() } });
+    }
+    return json(res, 400, { error: "unsupported_approval_action" });
+  }
+
   if (url.pathname === "/mcp") {
     if (req.method !== "POST") {
       res.writeHead(405, { "content-type": "application/json" });
@@ -170,8 +205,8 @@ const server = createServer(async (req, res) => {
         result: { tools: [
           { name: "list_servers", description: "List Discord servers where the OpenDiscord bot is installed, including its permissions.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
           { name: "inspect_server", description: "Read a server's channels and roles before planning changes.", inputSchema: { type: "object", properties: { guildId: { type: "string", description: "Discord guild ID" } }, required: ["guildId"], additionalProperties: false } },
-          { name: "create_channel", description: "Create a text, voice, or category channel in a bot-connected server. Only call when the user explicitly asked for this change. The bot must have Manage Channels.", inputSchema: { type: "object", properties: { guildId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 }, kind: { type: "string", enum: ["text", "voice", "category"] }, parentId: { type: "string", description: "Optional category ID for a text or voice channel" } }, required: ["guildId", "name", "kind"], additionalProperties: false } },
-          { name: "create_role", description: "Create a basic role in a bot-connected server. Only call when the user explicitly asked for this change. Does not grant any permissions. The bot must have Manage Roles.", inputSchema: { type: "object", properties: { guildId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 } }, required: ["guildId", "name"], additionalProperties: false } },
+          { name: "create_channel", description: "Create a text, voice, or category channel in a bot-connected server. Creates an approval proposal; the user must approve it in the app before execution. The bot must have Manage Channels.", inputSchema: { type: "object", properties: { guildId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 }, kind: { type: "string", enum: ["text", "voice", "category"] }, parentId: { type: "string", description: "Optional category ID for a text or voice channel" } }, required: ["guildId", "name", "kind"], additionalProperties: false } },
+          { name: "create_role", description: "Create a basic role in a bot-connected server. Creates an approval proposal; the user must approve it in the app before execution. Does not grant any permissions. The bot must have Manage Roles.", inputSchema: { type: "object", properties: { guildId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 } }, required: ["guildId", "name"], additionalProperties: false } },
           { name: "get_server_activity", description: "Read recent OpenDiscord action events for one server.", inputSchema: { type: "object", properties: { guildId: { type: "string" } }, required: ["guildId"], additionalProperties: false } },
         ] },
       });
@@ -200,21 +235,19 @@ const server = createServer(async (req, res) => {
           };
         } else if (name === "create_channel") {
           const g = guildOrThrow(str(args.guildId, "guild_id", 20));
-          requirePermission(g, PermissionFlagsBits.ManageChannels);
           const channelName = str(args.name, "name", 100);
-          const kind = args.kind === "voice" ? ChannelType.GuildVoice : args.kind === "category" ? ChannelType.GuildCategory : args.kind === "text" ? ChannelType.GuildText : null;
-          if (kind === null) throw new Error("invalid_channel_kind");
-          const parentId = typeof args.parentId === "string" ? args.parentId : undefined;
-          if (parentId && (!g.channels.cache.has(parentId) || kind === ChannelType.GuildCategory)) throw new Error("invalid_parent_category");
-          const created = await g.channels.create({ name: channelName, type: kind, ...(parentId ? { parent: parentId } : {}), reason: "User-approved through OpenDiscord AI agent" });
-          record(g.id, "opencode-agent", "channel.create", created.id);
-          result = { created: true, id: created.id, name: created.name, type: created.type };
+          const kind = args.kind === "voice" ? "voice" : args.kind === "category" ? "category" : args.kind === "text" ? "text" : null;
+          if (!kind) throw new Error("invalid_channel_kind");
+          const parentId = typeof args.parentId === "string" ? args.parentId : "";
+          const id = randomBytes(16).toString("hex");
+          pendingApprovals.set(id, { id, createdAt: new Date().toISOString(), expiresAt: Date.now() + 300000, guildId: g.id, action: "create_channel", args: { name: channelName, kind, parentId } });
+          result = { proposed: true, approvalId: id, expiresInSeconds: 300, action: "create_channel", guild: g.name, name: channelName, kind, parentId: parentId || null, message: "Waiting for explicit user approval in the OpenDiscord app. No changes have been made." };
         } else if (name === "create_role") {
           const g = guildOrThrow(str(args.guildId, "guild_id", 20));
-          requirePermission(g, PermissionFlagsBits.ManageRoles);
-          const role = await g.roles.create({ name: str(args.name, "name", 100), reason: "User-approved through OpenDiscord AI agent" });
-          record(g.id, "opencode-agent", "role.create", role.id);
-          result = { created: true, id: role.id, name: role.name, permissions: role.permissions.bitfield.toString() };
+          const roleName = str(args.name, "name", 100);
+          const id = randomBytes(16).toString("hex");
+          pendingApprovals.set(id, { id, createdAt: new Date().toISOString(), expiresAt: Date.now() + 300000, guildId: g.id, action: "create_role", args: { name: roleName } });
+          result = { proposed: true, approvalId: id, expiresInSeconds: 300, action: "create_role", guild: g.name, name: roleName, message: "Waiting for explicit user approval in the OpenDiscord app. No changes have been made." };
         } else if (name === "get_server_activity") {
           const guildId = str(args.guildId, "guild_id", 20);
           result = audit.filter(event => event.guildId === guildId).slice(0, 100);
