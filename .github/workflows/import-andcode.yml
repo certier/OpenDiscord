@@ -1,0 +1,41 @@
+name: Import AndCode upstream source
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/import-andcode.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Import the complete MIT-licensed AndCode source tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -b main work
+          cd work
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --depth=1 origin main
+          git reset --hard FETCH_HEAD
+          if [ -d third_party/and-code ]; then
+            echo "AndCode source is already imported; refusing to overwrite local adaptations."
+            exit 0
+          fi
+          mkdir -p /tmp/andcode
+          curl --fail --location --retry 3 https://api.github.com/repos/yuga-hashimoto/and-code/tarball/main -o /tmp/andcode.tar.gz
+          tar -xzf /tmp/andcode.tar.gz --strip-components=1 -C /tmp/andcode
+          mkdir -p third_party/and-code
+          cp -a /tmp/andcode/. third_party/and-code/
+          git add third_party/and-code
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Import AndCode upstream source under MIT license"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" push origin main
