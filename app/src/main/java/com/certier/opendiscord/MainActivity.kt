@@ -218,6 +218,8 @@ private fun ServersScreen() {
     var servers by remember { mutableStateOf<List<ServerItem>>(emptyList()) }
     var selected by remember { mutableStateOf<ServerItem?>(null) }
     var structure by remember { mutableStateOf("") }
+    var newChannelName by rememberSaveable { mutableStateOf("") }
+    var newRoleName by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf("Sign in with Discord, then connect your bot backend.") }
     var identity by remember { mutableStateOf("") }
     var myGuilds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -334,7 +336,44 @@ private fun ServersScreen() {
                 Button(onClick = { selected = null; structure = "" }) { Text("Back") }
             }
             if (structure.isBlank()) Text("Loading server structure…", color = Muted)
-            else Text(structure.take(7000), color = Color(0xFFD6D9E2), style = MaterialTheme.typography.bodySmall)
+            else {
+                val data = runCatching { JSONObject(structure) }.getOrNull()
+                val channels = data?.optJSONArray("channels") ?: JSONArray()
+                val roles = data?.optJSONArray("roles") ?: JSONArray()
+                Text("CHANNELS • ${channels.length()}", color = Accent, style = MaterialTheme.typography.labelLarge)
+                LazyColumn(Modifier.height(150.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(channels.length()) { i ->
+                        val item = channels.optJSONObject(i)
+                        Text("# ${item?.optString("name").orEmpty()}", color = Color(0xFFE1E4ED), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("ROLES • ${roles.length()}", color = Accent, style = MaterialTheme.typography.labelLarge)
+                LazyColumn(Modifier.height(100.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(roles.length()) { i ->
+                        val item = roles.optJSONObject(i)
+                        Text("@ ${item?.optString("name").orEmpty()}", color = Color(0xFFE1E4ED), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                HorizontalDivider(color = Color(0xFF303542))
+                OutlinedTextField(value = newChannelName, onValueChange = { newChannelName = it }, label = { Text("New text channel name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(onClick = {
+                    val name = newChannelName.trim()
+                    if (name.isNotBlank()) request("/v1/guilds/${selected!!.id}/channels", "POST", JSONObject().put("name", name).put("kind", "text")) {
+                        newChannelName = ""
+                        request("/v1/guilds/${selected!!.id}/structure") { structure = it }
+                        status = "Created channel #$name"
+                    }
+                }, enabled = !busy && newChannelName.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Create text channel") }
+                OutlinedTextField(value = newRoleName, onValueChange = { newRoleName = it }, label = { Text("New role name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(onClick = {
+                    val name = newRoleName.trim()
+                    if (name.isNotBlank()) request("/v1/guilds/${selected!!.id}/roles", "POST", JSONObject().put("name", name)) {
+                        newRoleName = ""
+                        request("/v1/guilds/${selected!!.id}/structure") { structure = it }
+                        status = "Created role $name"
+                    }
+                }, enabled = !busy && newRoleName.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Create role") }
+            }
         }
     }
 }
