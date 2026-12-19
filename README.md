@@ -12,7 +12,7 @@ OpenDiscord is an Android-first Discord server administration app built around a
 - MCP endpoint exposing Discord guild inspection, channel/role proposals, and activity tools to the OpenCode agent; mutations require user approval in the app.
 - Real Discord OAuth2 Authorization Code login using the official `identify guilds` scopes, server-side code exchange, an app deep link, and short-lived app sessions.
 - AndCode upstream source imported at `third_party/and-code/`, including its OpenCode API, session, ACP, workspace, runtime, and UI implementation, with the upstream MIT license retained.
-- GitHub Actions for Android build and backend type-check/build.
+- GitHub Actions for the OpenDiscord Android app, backend type-check/build, and a separate build of the imported upstream AndCode application.
 
 ## Setup
 
@@ -26,7 +26,7 @@ OAuth sign-in identifies the real Discord user and lists guilds visible under th
 
 ## Current gaps
 
-This is not yet a finished release. The AndCode upstream source is preserved under `third_party/and-code/` but is not yet the active Android application module. The current Agent tab creates OpenCode sessions, sends prompts, and provides an approval queue for AI-proposed channel/role creation. The OpenCode server must be configured with the remote `opendiscord` MCP server documented in `backend/README.md` before its agent can call Discord tools. Native AndCode event streaming/runtime UI, permission-overwrite editing, persistent audit storage, and signed release builds remain to be integrated and verified.
+This is not yet a finished release. The AndCode upstream source is preserved under `third_party/and-code/` and is built as a separate CI artifact; it is not yet merged into the OpenDiscord launcher/application flow. The current Agent tab creates OpenCode sessions, sends prompts, and provides an approval queue for AI-proposed channel/role creation. The OpenCode server must be configured with the remote `opendiscord` MCP server documented in `backend/README.md` before its agent can call Discord tools. Native AndCode event streaming/runtime UI, permission-overwrite editing, persistent audit storage, and signed release builds remain to be integrated and verified.
 
 ## License
 
