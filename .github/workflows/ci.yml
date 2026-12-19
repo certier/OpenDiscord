@@ -40,6 +40,12 @@ jobs:
       - name: Assemble debug APK
         working-directory: source
         run: gradle :app:assembleDebug
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenDiscord-debug-apk
+          path: source/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
   backend:
     name: Backend type-check
