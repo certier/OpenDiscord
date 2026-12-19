@@ -23,6 +23,10 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -32,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +46,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
 
 private val Ink = Color(0xFF0B0D12)
 private val Panel = Color(0xFF151923)
@@ -95,7 +111,7 @@ private fun OpenDiscordApp() {
     ) { padding ->
         when (selected) {
             0 -> HomeScreen(Modifier.padding(padding))
-            1 -> PlaceholderScreen("Server workspace", "Connect a server where your OpenDiscord bot is installed.")
+            1 -> ServersScreen()
             2 -> PlaceholderScreen("Server cleaner", "Audit channels, roles, and permission problems. No changes are made until you approve a plan.")
             else -> PlaceholderScreen("Activity log", "Every applied change will be recorded here with its result.")
         }
@@ -177,5 +193,104 @@ private fun PlaceholderScreen(title: String, description: String) {
         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
         Text(description, color = Muted)
+    }
+}
+
+private data class ServerItem(val id: String, val name: String, val members: Int, val channels: Int, val roles: Int)
+
+@Composable
+private fun ServersScreen() {
+    var apiUrl by rememberSaveable { mutableStateOf("http://10.0.2.2:8787") }
+    var apiKey by rememberSaveable { mutableStateOf("") }
+    var servers by remember { mutableStateOf<List<ServerItem>>(emptyList()) }
+    var selected by remember { mutableStateOf<ServerItem?>(null) }
+    var structure by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Enter your backend address and API key to connect.") }
+    var busy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    fun request(path: String, method: String = "GET", payload: JSONObject? = null, confirm: Boolean = false, done: (String) -> Unit) {
+        if (busy) return
+        busy = true
+        status = "Connecting…"
+        (context as? ComponentActivity)?.lifecycleScope?.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val base = apiUrl.trim().trimEnd('/')
+                    require(base.startsWith("https://") || base.startsWith("http://")) { "Backend URL must start with http:// or https://" }
+                    val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
+                        requestMethod = method
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+                        setRequestProperty("Accept", "application/json")
+                        if (payload != null) {
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json")
+                            outputStream.use { it.write(payload.toString().toByteArray()) }
+                        }
+                        if (confirm) setRequestProperty("X-OpenDiscord-Confirm", "DELETE")
+                    }
+                    val code = connection.responseCode
+                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                    val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+                    connection.disconnect()
+                    if (code !in 200..299) throw IllegalStateException("HTTP $code: ${JSONObject(text).optString("error", text)}")
+                    text
+                } catch (e: Exception) { "ERROR: ${e.message ?: "Connection failed"}" }
+            }
+            busy = false
+            if (result.startsWith("ERROR:")) status = result.removePrefix("ERROR: ").also { done("") }
+            else { status = "Connected"; done(result) }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Ink).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("SERVER WORKSPACE", color = Accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("Connect your bot", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        OutlinedTextField(value = apiUrl, onValueChange = { apiUrl = it }, label = { Text("Backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(onClick = {
+            if (apiKey.length < 32) { status = "API key must be at least 32 characters." }
+            else request("/v1/guilds") { raw ->
+                try {
+                    val array = JSONObject(raw).optJSONArray("guilds") ?: JSONArray()
+                    servers = (0 until array.length()).map { i ->
+                        val g = array.getJSONObject(i)
+                        ServerItem(g.optString("id"), g.optString("name"), g.optInt("memberCount"), 0, 0)
+                    }
+                    selected = null; structure = ""
+                    status = "Loaded ${servers.size} server(s)."
+                } catch (e: Exception) { status = "Invalid server response: ${e.message}" }
+            }
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Connecting…" else "Connect & load servers") }
+        if (busy) CircularProgressIndicator()
+        Text(status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider(color = Color(0xFF303542))
+        if (selected == null) {
+            Text("BOT-CONNECTED SERVERS", color = Muted, style = MaterialTheme.typography.labelLarge)
+            if (servers.isEmpty()) Text("No servers loaded. The bot must be installed in at least one server.", color = Muted)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(servers.size) { i ->
+                    val g = servers[i]
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth(), onClick = {
+                        selected = g
+                        request("/v1/guilds/${g.id}/structure") { raw -> structure = raw }
+                    }) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(g.name, fontWeight = FontWeight.SemiBold)
+                            Text("${g.members} members • Tap to inspect channels and roles", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(selected!!.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Button(onClick = { selected = null; structure = "" }) { Text("Back") }
+            }
+            if (structure.isBlank()) Text("Loading server structure…", color = Muted)
+            else Text(structure.take(7000), color = Color(0xFFD6D9E2), style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
