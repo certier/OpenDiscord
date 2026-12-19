@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class Destination(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+private data class ApprovalItem(val id: String, val action: String, val guildId: String, val name: String)
 
 @Composable
 private fun OpenDiscordApp() {
@@ -385,6 +386,7 @@ private fun AgentScreen() {
     var sessionId by rememberSaveable { mutableStateOf("") }
     var prompt by rememberSaveable { mutableStateOf("") }
     var transcript by remember { mutableStateOf("Connect an OpenCode server through the OpenDiscord backend, then create a session.") }
+    var approvals by remember { mutableStateOf<List<ApprovalItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
@@ -442,6 +444,43 @@ private fun AgentScreen() {
             }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("List sessions") }
         }
         OutlinedTextField(value = sessionId, onValueChange = { sessionId = it }, label = { Text("OpenCode session ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                call("/v1/approvals") { raw ->
+                    try {
+                        val array = JSONObject(raw).optJSONArray("approvals") ?: JSONArray()
+                        approvals = (0 until array.length()).map { i ->
+                            val item = array.getJSONObject(i)
+                            val args = item.optJSONObject("args") ?: JSONObject()
+                            ApprovalItem(item.optString("id"), item.optString("action"), item.optString("guildId"), args.optString("name"))
+                        }
+                    } catch (e: Exception) { transcript = "Could not load approval queue: " + e.message }
+                }
+            }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Review approvals") }
+            Text(approvals.size.toString() + " pending", color = Accent, modifier = Modifier.align(Alignment.CenterVertically))
+        }
+        approvals.forEach { approval ->
+            Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text((if (approval.action == "create_channel") "Create channel #" else "Create role ") + approval.name, fontWeight = FontWeight.SemiBold)
+                    Text("Server ID: " + approval.guildId + " • Expires in 5 minutes", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            call("/v1/approvals/" + approval.id + "/approve", "POST") { raw ->
+                                transcript = "Approved and applied: " + raw
+                                approvals = approvals.filterNot { it.id == approval.id }
+                            }
+                        }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Approve") }
+                        Button(onClick = {
+                            call("/v1/approvals/" + approval.id + "/reject", "POST") { raw ->
+                                transcript = "Rejected: " + raw
+                                approvals = approvals.filterNot { it.id == approval.id }
+                            }
+                        }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Reject") }
+                    }
+                }
+            }
+        }
         OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("Tell the agent what to do…") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
         Button(onClick = {
             val id = sessionId.trim()
