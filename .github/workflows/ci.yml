@@ -47,6 +47,41 @@ jobs:
           path: source/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+  andcode-foundation:
+    name: Build imported AndCode foundation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --location --retry 3 \\
+            -H "Authorization: Bearer ${GH_TOKEN}" \\
+            -H "Accept: application/vnd.github+json" \\
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \\
+            -o source.tar.gz
+          mkdir source
+          tar -xzf source.tar.gz --strip-components=1 -C source
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install AndCode Android SDK platform
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build upstream AndCode app
+        working-directory: source/third_party/and-code
+        run: gradle assembleGithubDebug -Pandcode.fdroidBuild=true
+      - name: Upload AndCode foundation APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AndCode-foundation-debug-apk
+          path: source/third_party/and-code/app/build/outputs/apk/github/debug/*.apk
+          if-no-files-found: error
+
   backend:
     name: Backend type-check
     runs-on: ubuntu-latest
