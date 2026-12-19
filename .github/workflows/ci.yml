@@ -15,7 +15,17 @@ jobs:
     name: Android debug build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Download source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --location --retry 3 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \
+            -o source.tar.gz
+          mkdir source
+          tar -xzf source.tar.gz --strip-components=1 -C source
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -24,6 +34,7 @@ jobs:
         with:
           gradle-version: "8.7"
       - name: Assemble debug APK
+        working-directory: source
         run: gradle :app:assembleDebug
 
   backend:
@@ -31,16 +42,24 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: backend
+        working-directory: source/backend
     steps:
-      - uses: actions/checkout@v4
+      - name: Download source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --location --retry 3 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \
+            -o /tmp/source.tar.gz
+          mkdir -p source
+          tar -xzf /tmp/source.tar.gz --strip-components=1 -C source
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: backend/package-lock.json
       - name: Install dependencies
-        run: npm install --package-lock-only && npm ci
+        run: npm install
       - name: Type-check
         run: npm run typecheck
       - name: Build
