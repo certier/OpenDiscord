@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqual, randomBytes } from "node:crypto";
 import {
   ChannelType,
   Client,
@@ -12,6 +12,12 @@ const token = process.env.DISCORD_BOT_TOKEN;
 const apiKey = process.env.OPENDISCORD_API_KEY;
 const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? "8787");
+const oauthClientId = process.env.DISCORD_CLIENT_ID;
+const oauthClientSecret = process.env.DISCORD_CLIENT_SECRET;
+const oauthRedirectUri = process.env.DISCORD_REDIRECT_URI;
+const appRedirectUri = process.env.OPENDISCORD_APP_REDIRECT_URI ?? "opendiscord://oauth/callback";
+const oauthStates = new Map<string, number>();
+const userSessions = new Map<string, { accessToken: string; user: Record<string, unknown>; expiresAt: number }>();
 if (!token) throw new Error("DISCORD_BOT_TOKEN is required");
 if (!apiKey || apiKey.length < 32) throw new Error("OPENDISCORD_API_KEY must be at least 32 characters");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be a valid TCP port");
@@ -26,6 +32,18 @@ discord.on("error", (error) => console.error("Discord client error", error));
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(value));
+}
+function bearer(req: IncomingMessage): string {
+  const header = req.headers.authorization ?? "";
+  return header.startsWith("Bearer ") ? header.slice(7) : "";
+}
+function validUserSession(req: IncomingMessage) {
+  const session = userSessions.get(bearer(req));
+  if (!session || session.expiresAt <= Date.now()) {
+    if (session) userSessions.delete(bearer(req));
+    return undefined;
+  }
+  return session;
 }
 function authorized(req: IncomingMessage): boolean {
   const header = req.headers.authorization ?? "";
@@ -63,7 +81,60 @@ function requirePermission(guild: Guild, permission: bigint): void {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-  if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { status: "ok", discordReady: ready });
+  if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { status: "ok", discordReady: ready, discordOAuthConfigured: Boolean(oauthClientId && oauthClientSecret && oauthRedirectUri), openCodeConfigured: Boolean(process.env.OPENCODE_BASE_URL) });
+
+  if (req.method === "GET" && url.pathname === "/auth/discord") {
+    if (!oauthClientId || !oauthRedirectUri) return json(res, 503, { error: "discord_oauth_not_configured" });
+    const state = randomBytes(24).toString("base64url");
+    oauthStates.set(state, Date.now() + 10 * 60 * 1000);
+    const authorize = new URL("https://discord.com/oauth2/authorize");
+    authorize.searchParams.set("client_id", oauthClientId);
+    authorize.searchParams.set("redirect_uri", oauthRedirectUri);
+    authorize.searchParams.set("response_type", "code");
+    authorize.searchParams.set("scope", "identify guilds");
+    authorize.searchParams.set("state", state);
+    res.writeHead(302, { location: authorize.toString(), "cache-control": "no-store" });
+    return res.end();
+  }
+
+  if (req.method === "GET" && url.pathname === "/auth/discord/callback") {
+    const code = url.searchParams.get("code");
+    const state = url.searchParams.get("state");
+    const expiry = state ? oauthStates.get(state) : undefined;
+    if (!code || !state || !expiry || expiry < Date.now()) return json(res, 400, { error: "invalid_or_expired_oauth_state" });
+    oauthStates.delete(state);
+    if (!oauthClientId || !oauthClientSecret || !oauthRedirectUri) return json(res, 503, { error: "discord_oauth_not_configured" });
+    const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: oauthClientId, client_secret: oauthClientSecret, grant_type: "authorization_code", code, redirect_uri: oauthRedirectUri }),
+    });
+    if (!tokenResponse.ok) return json(res, 502, { error: "discord_token_exchange_failed" });
+    const tokenData = await tokenResponse.json() as { access_token?: string; expires_in?: number };
+    if (!tokenData.access_token) return json(res, 502, { error: "discord_access_token_missing" });
+    const userResponse = await fetch("https://discord.com/api/users/@me", { headers: { authorization: "Bearer " + tokenData.access_token } });
+    if (!userResponse.ok) return json(res, 502, { error: "discord_identity_fetch_failed" });
+    const user = await userResponse.json() as Record<string, unknown>;
+    const sessionToken = randomBytes(32).toString("base64url");
+    userSessions.set(sessionToken, { accessToken: tokenData.access_token, user, expiresAt: Date.now() + Math.min(tokenData.expires_in ?? 3600, 3600) * 1000 });
+    const appReturn = new URL(appRedirectUri);
+    appReturn.searchParams.set("session", sessionToken);
+    res.writeHead(302, { location: appReturn.toString(), "cache-control": "no-store" });
+    return res.end();
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/me") {
+    const session = validUserSession(req);
+    return session ? json(res, 200, { user: session.user }) : json(res, 401, { error: "invalid_or_expired_user_session" });
+  }
+  if (req.method === "GET" && url.pathname === "/v1/me/guilds") {
+    const session = validUserSession(req);
+    if (!session) return json(res, 401, { error: "invalid_or_expired_user_session" });
+    const response = await fetch("https://discord.com/api/users/@me/guilds", { headers: { authorization: "Bearer " + session.accessToken } });
+    if (!response.ok) return json(res, 502, { error: "discord_guild_list_failed" });
+    return json(res, 200, { guilds: await response.json() });
+  }
+
   if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
   if (!ready) return json(res, 503, { error: "discord_not_ready" });
 
