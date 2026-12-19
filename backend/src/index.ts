@@ -88,6 +88,9 @@ const server = createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/auth/discord") {
     if (!oauthClientId || !oauthRedirectUri) return json(res, 503, { error: "discord_oauth_not_configured" });
+    for (const [key, expiry] of oauthStates) if (expiry <= Date.now()) oauthStates.delete(key);
+    for (const [key, session] of userSessions) if (session.expiresAt <= Date.now()) userSessions.delete(key);
+    if (oauthStates.size >= 10000 || userSessions.size >= 10000) return json(res, 503, { error: "oauth_capacity_reached" });
     const state = randomBytes(24).toString("base64url");
     oauthStates.set(state, Date.now() + 10 * 60 * 1000);
     const authorize = new URL("https://discord.com/oauth2/authorize");
@@ -294,9 +297,13 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && channelCreate) {
       const g = guildOrThrow(channelCreate[1]!); requirePermission(g, PermissionFlagsBits.ManageChannels);
       const b = await body(req); const name = str(b.name, "name", 100);
-      const kind = b.kind === "voice" ? ChannelType.GuildVoice : b.kind === "category" ? ChannelType.GuildCategory : ChannelType.GuildText;
+      const kind = b.kind === "voice" ? ChannelType.GuildVoice : b.kind === "category" ? ChannelType.GuildCategory : b.kind === "text" ? ChannelType.GuildText : null;
+      if (kind === null) return json(res, 400, { error: "invalid_channel_kind" });
       const parent = typeof b.parentId === "string" ? b.parentId : undefined;
-      if (parent && !g.channels.cache.has(parent)) return json(res, 400, { error: "parent_category_not_found" });
+      if (parent) {
+        const parentChannel = await g.channels.fetch(parent);
+        if (!parentChannel || parentChannel.type !== ChannelType.GuildCategory || kind === ChannelType.GuildCategory) return json(res, 400, { error: "invalid_parent_category" });
+      }
       const created = await g.channels.create({ name, type: kind, ...(parent && kind !== ChannelType.GuildCategory ? { parent } : {}) });
       record(g.id, "api-key", "channel.create", created.id);
       return json(res, 201, { channel: { id: created.id, name: created.name, type: created.type, parentId: "parentId" in created ? created.parentId : null } });
