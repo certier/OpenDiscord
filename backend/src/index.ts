@@ -149,7 +149,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
       return res.end(data);
     }
-    const opencodeMessage = url.pathname.match(/^\\/v1\\/opencode\\/sessions\\/([a-zA-Z0-9_-]+)\\/message$/);
+    const opencodeMessage = url.pathname.match(/^\/v1\/opencode\/sessions\/([a-zA-Z0-9_-]+)\/message$/);
     if (req.method === "POST" && opencodeMessage) {
       const base = process.env.OPENCODE_BASE_URL?.replace(/\/+$/, "");
       if (!base) return json(res, 503, { error: "opencode_not_configured" });
