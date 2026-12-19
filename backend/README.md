@@ -33,6 +33,7 @@ Use `Authorization: Bearer <OPENDISCORD_API_KEY>`.
 
 - `GET /v1/guilds` — guilds the bot can see and its capability flags.
 - `GET /v1/guilds/:guildId/structure` — channel and role inventory.
+- `POST /mcp` — stateless MCP Streamable HTTP endpoint for OpenCode. Requires the same API-key bearer header. Exposes `list_servers`, `inspect_server`, `create_channel`, `create_role`, and `get_server_activity` tools. Channel/role creation tools check bot permissions and only create a basic role with no granted permissions.
 - `POST /v1/guilds/:guildId/channels` — create text, voice, or category channel. JSON: `{"name":"rules","kind":"text"}`; optional `parentId`.
 - `DELETE /v1/guilds/:guildId/channels/:channelId` — requires `X-OpenDiscord-Confirm: DELETE`.
 - `POST /v1/guilds/:guildId/roles` — create a role. JSON: `{"name":"Moderator"}`.
@@ -46,7 +47,7 @@ Use the app API key:
 - `POST /v1/opencode/sessions` — create a session.
 - `POST /v1/opencode/sessions/:sessionId/message` — send a prompt.
 
-The OpenCode password stays on the backend. The current proxy is a minimal bridge; the full AndCode-native session/event/permission UI is still being integrated.
+The OpenCode password stays on the backend. Configure OpenCode with a remote MCP server so the agent can actually inspect and create Discord channels/roles. Add this to the OpenCode host configuration, replacing the URL with a backend URL reachable from the OpenCode process:\n\n```jsonc\n{\n  "$schema": "https://opencode.ai/config.json",\n  "mcp": {\n    "servers": {\n      "opendiscord": {\n        "type": "remote",\n        "url": "https://YOUR_BACKEND_HOST/mcp",\n        "oauth": false,\n        "headers": {\n          "Authorization": "Bearer {env:OPENDISCORD_API_KEY}"\n        }\n      }\n    }\n  }\n}\n```\n\nSet `OPENDISCORD_API_KEY` in the OpenCode process environment to the same secret configured on the backend. Verify the connection with `opencode mcp list`. The MCP endpoint currently offers read tools and basic create tools; it intentionally does not expose bulk deletion or permission-overwrite changes.
 
 ## Security notes
 
