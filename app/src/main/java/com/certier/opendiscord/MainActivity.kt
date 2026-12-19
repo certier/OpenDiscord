@@ -52,6 +52,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.lifecycleScope
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,10 +69,26 @@ private val Muted = Color(0xFF9AA3B2)
 
 object DiscordOAuthSession { var token by mutableStateOf<String?>(null) }
 
+private object SecureStore {
+    private fun preferences(context: android.content.Context) = EncryptedSharedPreferences.create(
+        context.applicationContext,
+        "opendiscord_secure",
+        MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+    fun get(context: android.content.Context, key: String): String? = runCatching { preferences(context).getString(key, null) }.getOrNull()
+    fun put(context: android.content.Context, key: String, value: String?) {
+        runCatching { preferences(context).edit().putString(key, value).apply() }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        DiscordOAuthSession.token = intent?.data?.getQueryParameter("session") ?: DiscordOAuthSession.token
+        val oauthToken = intent?.data?.getQueryParameter("session")
+        DiscordOAuthSession.token = oauthToken ?: SecureStore.get(this, "oauth_session")
+        if (oauthToken != null) SecureStore.put(this, "oauth_session", oauthToken)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -90,6 +108,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         DiscordOAuthSession.token = intent.data?.getQueryParameter("session")
+        SecureStore.put(this, "oauth_session", DiscordOAuthSession.token)
     }
 }
 
@@ -214,8 +233,9 @@ private data class ServerItem(val id: String, val name: String, val members: Int
 
 @Composable
 private fun ServersScreen() {
-    var apiUrl by rememberSaveable { mutableStateOf("http://10.0.2.2:8787") }
-    var apiKey by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    var apiUrl by rememberSaveable { mutableStateOf(SecureStore.get(context, "backend_url") ?: "http://10.0.2.2:8787") }
+    var apiKey by rememberSaveable { mutableStateOf(SecureStore.get(context, "backend_api_key") ?: "") }
     var servers by remember { mutableStateOf<List<ServerItem>>(emptyList()) }
     var selected by remember { mutableStateOf<ServerItem?>(null) }
     var structure by remember { mutableStateOf("") }
@@ -225,7 +245,6 @@ private fun ServersScreen() {
     var identity by remember { mutableStateOf("") }
     var myGuilds by remember { mutableStateOf<List<String>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
-    val context = LocalContext.current
 
     fun request(path: String, method: String = "GET", payload: JSONObject? = null, confirm: Boolean = false, done: (String) -> Unit) {
         if (busy) return
@@ -267,8 +286,8 @@ private fun ServersScreen() {
     Column(Modifier.fillMaxSize().background(Ink).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SERVER WORKSPACE", color = Accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Text("Connect your bot", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        OutlinedTextField(value = apiUrl, onValueChange = { apiUrl = it }, label = { Text("Backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = apiUrl, onValueChange = { apiUrl = it; SecureStore.put(context, "backend_url", it) }, label = { Text("Backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = apiKey, onValueChange = { apiKey = it; SecureStore.put(context, "backend_api_key", it) }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(onClick = {
             try {
                 val loginUrl = apiUrl.trim().trimEnd('/') + "/auth/discord"
@@ -381,8 +400,8 @@ private fun ServersScreen() {
 
 @Composable
 private fun AgentScreen() {
-    var backend by rememberSaveable { mutableStateOf("http://10.0.2.2:8787") }
-    var key by rememberSaveable { mutableStateOf("") }
+    var backend by rememberSaveable { mutableStateOf(SecureStore.get(context, "backend_url") ?: "http://10.0.2.2:8787") }
+    var key by rememberSaveable { mutableStateOf(SecureStore.get(context, "backend_api_key") ?: "") }
     var sessionId by rememberSaveable { mutableStateOf("") }
     var prompt by rememberSaveable { mutableStateOf("") }
     var transcript by remember { mutableStateOf("Connect an OpenCode server through the OpenDiscord backend, then create a session.") }
@@ -427,8 +446,8 @@ private fun AgentScreen() {
     Column(Modifier.fillMaxSize().background(Ink).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("OPENCODE AGENT", color = Accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Text("Talk to your server", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        OutlinedTextField(value = backend, onValueChange = { backend = it }, label = { Text("OpenDiscord backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = backend, onValueChange = { backend = it; SecureStore.put(context, "backend_url", it) }, label = { Text("OpenDiscord backend URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = key, onValueChange = { key = it; SecureStore.put(context, "backend_api_key", it) }, label = { Text("Backend API key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 call("/v1/opencode/sessions", method = "POST", payload = JSONObject().put("title", "OpenDiscord server session")) { raw ->
