@@ -10,7 +10,8 @@ Android (Compose UI)
           │ HTTPS
           ▼
 OpenDiscord backend
-  ├─ authenticated app API
+  ├─ authenticated app API + Discord OAuth2 callback
+  ├─ OpenCode session proxy + Discord MCP tools
   ├─ Discord bot Gateway client (Guilds intent initially)
   ├─ capability / permission checks
   ├─ operation planner + executor
@@ -35,14 +36,14 @@ A bot Gateway connection is a long-lived process. Android background limits, Doz
 
 ## AI tool boundary
 
-The model may propose typed operations such as creating a channel, editing a role, or changing a channel overwrite. It cannot call arbitrary URLs, execute shell commands, or access raw bot credentials. Each proposed operation is validated against:
+The OpenCode agent connects to the backend MCP endpoint over authenticated Streamable HTTP. The current MCP tool allowlist includes listing bot-connected servers, inspecting a guild, creating a channel, creating a basic role, and reading OpenDiscord activity. It does not expose arbitrary HTTP, shell access, bulk deletion, or permission-overwrite mutation. Each operation is validated against:
 - schema and target guild;
 - bot permissions and role hierarchy;
 - Discord API limits and channel/role constraints;
 - a policy classification (read-only, reversible, destructive);
 - an explicit user approval requirement.
 
-Execution results are verified against Discord after each operation. Every attempt is recorded without storing message bodies or credentials.
+Execution results are verified against Discord after each operation. Every attempt is recorded without storing message bodies or credentials. OAuth user sessions are separate from bot API authentication; the OAuth scopes `identify guilds` are only used for identity and guild discovery.
 
 ## Message content
 
