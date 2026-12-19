@@ -139,7 +139,7 @@ const server = createServer(async (req, res) => {
     const logs = url.pathname.match(/^\/v1\/guilds\/([0-9]{17,20})\/audit$/);
     if (req.method === "GET" && logs) return json(res, 200, { events: audit.filter(e => e.guildId === logs[1] ).slice(0, 100) });
     if (url.pathname === "/v1/opencode/sessions" && (req.method === "GET" || req.method === "POST")) {
-      const base = process.env.OPENCODE_BASE_URL?.replace(/\\/$/, "");
+      const base = process.env.OPENCODE_BASE_URL?.replace(/\/+$/, "");
       if (!base) return json(res, 503, { error: "opencode_not_configured" });
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (process.env.OPENCODE_PASSWORD) headers.authorization = "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_PASSWORD).toString("base64");
@@ -151,7 +151,7 @@ const server = createServer(async (req, res) => {
     }
     const opencodeMessage = url.pathname.match(/^\\/v1\\/opencode\\/sessions\\/([a-zA-Z0-9_-]+)\\/message$/);
     if (req.method === "POST" && opencodeMessage) {
-      const base = process.env.OPENCODE_BASE_URL?.replace(/\\/$/, "");
+      const base = process.env.OPENCODE_BASE_URL?.replace(/\/+$/, "");
       if (!base) return json(res, 503, { error: "opencode_not_configured" });
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (process.env.OPENCODE_PASSWORD) headers.authorization = "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_PASSWORD).toString("base64");
